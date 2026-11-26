@@ -86,7 +86,7 @@ Work happens in your fork of the IPTVnator repo, mainly in `tv-shell/` (the Andr
 6. **Offline grace:** the app keeps its last playlists and works for 7 days without reaching the server.
 7. **Clean-up:** remove IPTVnator links, update checks and anything pointing to the original project.
 
-Whether the registration and sync code lives in the Java layer or in the Angular app is decided after Phase 0, when Claude Code has read the code.
+Decided after Phase 0: Java owns the MAC-style ID, the app token (Android Keystore), the calls to the plugin, the native Activation screen and the offline grace. Angular only applies the playlists and hides the add-source screens. Java hands the playlists to the page through the existing TvShell bridge, never through a new local web address, because other apps on the TV can reach that address. The hosted-library, pairing and QR features are hidden in managed mode, and managed playlists carry a managed marker.
 
 ## LG webOS app (later phase)
 
@@ -148,7 +148,7 @@ Acceptance: full playlist cycle from a phone browser; wrong key is refused after
 **Phase 3: App integration (app repo)**
 
 ```text
-Implement the app changes from the plan: MAC-style ID from Android ID, register on first launch, store token securely, Activation screen (MAC, device key, website URL, status), sync on launch and Refresh button, managed playlists locked in the UI, hide Add-source screens, 7-day offline grace. Use the location chosen in docs/recon.md. Make the server URL one build-time setting. Add tests for status handling: trial, active, expired, blocked, offline.
+Implement the app changes from the plan: MAC-style ID from Android ID, register on first launch, store token securely, Activation screen (MAC, device key, website URL, status), sync on launch and Refresh button, managed playlists locked in the UI, hide Add-source screens, 7-day offline grace. Follow the split in section 2 of docs/recon.md: Java owns the ID, token, plugin calls, Activation screen and offline grace; Angular applies the playlists and hides the UI; the two talk through the existing TvShell bridge, with no new local HTTP route. In managed mode also hide the hosted-library, pairing, QR and Backup import features, and add a managed marker to the Playlist type. Make the server URL one build-time setting. Add tests for status handling: trial, active, expired, blocked, offline.
 ```
 
 Acceptance: new emulator shows MAC and key; adding a playlist on the website shows it in the app after Refresh; blocked device falls back to the Activation screen.
