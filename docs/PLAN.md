@@ -1,10 +1,10 @@
 # MAC-Based IPTV Player: Build Plan
 
-Updated: 2026-11-26
+Updated: 2026-11-27
 
 ## Goal and decisions
 
-Every TV shows a MAC-style ID. You or the customer enter it on a website, add playlists there, and the app loads them. Same idea as IBO Player.
+Every TV shows a MAC-style ID. You or the customer enter it on a website and add playlists there, or the customer adds them on the TV; both sides stay in sync. Same idea as IBO Player.
 
 **Decisions made**
 
@@ -39,7 +39,7 @@ Android 6 and newer hides the real MAC, so the app builds its own MAC-style ID. 
 - **MAC-style ID:** made once from the device's Android ID, shown as `AA:BB:CC:DD:EE:FF`. It survives reinstalls and changes only after a factory reset. A random ID is the fallback.
 - **Device key:** a 6-digit code the server creates on first registration and the TV shows next to the MAC. The website login needs both.
 - **App token:** a long private token the server gives the app at registration. The app sends it with every API call.
-- **Activation screen on the TV:** MAC, device key, website address, and trial or expiry status.
+- **Activation screen on the TV:** MAC, device key, website address, and trial or expiry status. During the trial it opens at every launch, with Continue. Settings → Device and activation always shows the MAC, device key, status and days left.
 
 **Does the ID change on reinstall? It should not.**
 
@@ -58,7 +58,7 @@ One plugin does everything on the server: data, API for the app, customer page, 
 | Table | Holds |
 | --- | --- |
 | devices | MAC, device key (hashed), app token (hashed), status, trial end, expiry, app version, last seen |
-| playlists | device, name, type (M3U or Xtream), URL or server/user/password (encrypted), optional EPG URL, order |
+| playlists | device, name, type (M3U or Xtream), URL or server/user/password (encrypted), optional EPG URL, order, added from (TV or website), last change time, deleted marker (tombstone), client_id from the TV |
 | events | registrations, activations, logins, blocks (for support) |
 
 **API** (`/wp-json/tvplayer/v1/`)
@@ -66,7 +66,8 @@ One plugin does everything on the server: data, API for the app, customer page, 
 | Endpoint | Caller | Does |
 | --- | --- | --- |
 | `POST /register` | App | Creates the device, starts the trial, returns MAC, device key, token |
-| `GET /config` | App | Returns status, expiry and the device's playlists |
+| `GET /config` | App | Returns status, expiry, server time and the device's playlists, deleted ones as tombstones |
+| `POST`, `PUT`, `DELETE /playlists` | App | The TV adds, edits and deletes its playlists; latest change wins |
 | `POST /portal/login` | Website | MAC + device key gives a short session |
 | `/portal/playlists` | Website | List, add, edit, delete, reorder playlists |
 
@@ -80,17 +81,19 @@ Work happens in your fork of the IPTVnator repo, mainly in `tv-shell/` (the Andr
 
 1. **Rebrand:** your app name, icon, TV banner, package ID and your own signing key. Keep the MIT notice and a "based on IPTVnator" line in About.
 2. **Register on first launch:** build the MAC-style ID, call `/register`, store the token.
-3. **Activation screen:** shows MAC, device key, website address and status. It is the first screen when the device is new, expired or blocked.
-4. **Sync on every launch:** call `/config`, replace the server playlists in the app, mark them as managed. A Refresh button does the same.
-5. **Managed mode:** the Add M3U / Xtream / Stalker screens are hidden, so playlists come only from the website.
-6. **Offline grace:** the app keeps its last playlists and works for 7 days without reaching the server.
+3. **Activation screen:** shows MAC, device key, website address, status and days left. It is the first screen when the device is new, expired or blocked, and at every launch during the trial. After a reinstall of a registered TV it asks for the device key.
+4. **Two-way sync:** every add, edit or delete on the TV is sent to the website; the TV pulls the full list, deletions included, at launch, every 4 hours, on resume and on Refresh. Latest change wins. Changes made offline are queued and sent later.
+5. **Playlists on the TV:** customers add, edit and delete M3U URL and Xtream playlists. Types without a web address (local file, pasted text), Stalker, backup restore and Delete all are not offered.
+6. **Offline grace:** the app keeps its last playlists and works for 7 days without reaching the server. Expired and blocked devices keep their playlists, hidden; nothing is wiped.
 7. **Clean-up:** remove IPTVnator links, update checks and anything pointing to the original project.
 
-Decided after Phase 0: Java owns the MAC-style ID, the app token (Android Keystore), the calls to the plugin, the native Activation screen and the offline grace. Angular only applies the playlists and hides the add-source screens. Java hands the playlists to the page through the existing TvShell bridge, never through a new local web address, because other apps on the TV can reach that address. The hosted-library, pairing and QR features are hidden in managed mode, and managed playlists carry a managed marker.
+Decided after Phase 0: Java owns the MAC-style ID, the app token and the device key (Android Keystore), the calls to the plugin, the native Activation screen and the offline grace. Java hands the playlists to the page through the existing TvShell bridge, never through a new local web address, because other apps on the TV can reach that address. The hosted-library, pairing and QR features are hidden, and synced playlists carry a managed marker.
+
+Decided during Phase 3 (replaces the earlier "managed, read-only" design): playlists sync both ways. The page saves its own copy and sends each change to Java over the bridge; Java keeps an encrypted list with a queue of unsent changes and talks to the plugin. A new playlist carries a UUID `client_id`, so a retried request never creates a duplicate; edits and deletes carry `client_changed_at`, the TV time corrected by the server clock. The token never reaches JavaScript, and the device key is shown only on native screens. Only the first EPG URL of a playlist syncs, because the website keeps one.
 
 ## LG webOS app (later phase)
 
-The LG build is a separate app in the same repo (`apps/tv`), packaged as an `.ipk`. It gets the same changes: ID, registration, Activation screen, sync, managed mode and rebrand. What differs:
+The LG build is a separate app in the same repo (`apps/tv`), packaged as an `.ipk`. It gets the same changes: ID, registration, Activation screen, two-way sync and rebrand. What differs:
 
 - **Backend needed:** the IPTVnator TV app only works with a matching IPTVnator web backend (Docker), even when sources are typed on the TV. You would host it. Phase 0 confirms which parts it still does once the plugin owns the playlists.
 - **App ID:** the backend only accepts listed app origins, and the origin contains the app ID. After the rebrand, the new ID must be added to its allowed list.
@@ -105,10 +108,10 @@ The server decides what a device may do. The app only obeys the status it receiv
 
 | Status | Meaning | What the app does |
 | --- | --- | --- |
-| trial | Starts at first registration, default 7 days | Plays normally |
+| trial | Starts at first registration, default 7 days | Plays normally; Activation screen with Continue at every launch |
 | active | Paid until a date, or lifetime | Plays normally |
-| expired | Trial or paid period ended | Shows the Activation screen only |
-| blocked | You blocked the device | Shows the Activation screen only |
+| expired | Trial or paid period ended | Shows the Activation screen only; playlists stay on the TV, hidden |
+| blocked | You blocked the device | Shows the Activation screen only; playlists stay on the TV, hidden |
 
 **How a device gets activated**
 
@@ -145,18 +148,28 @@ Add shortcode [tv_portal]. Login with MAC + device key (rate limited, short sess
 
 Acceptance: full playlist cycle from a phone browser; wrong key is refused after 5 tries; changes appear in GET /config.
 
+**Phase 2b: Two-way sync (plugin repo)**
+
+```text
+Add POST, PUT and DELETE /playlists for the TV app with the app token. Latest change wins: the TV sends client_changed_at, the server clamps it to its own time and answers 409 with its own version when it is newer. Deletes leave tombstones that GET /config returns, with server_time. POST takes an optional client_id (UUID) so a retried create returns the existing playlist instead of a duplicate. Expired and blocked devices cannot write.
+```
+
+Acceptance: a TV edit older than a website edit gets 409; a website delete reaches the TV as a tombstone; the same POST sent twice creates one playlist.
+
 **Phase 3: App integration (app repo)**
 
 ```text
-Implement the app changes from the plan: MAC-style ID from Android ID, register on first launch, store token securely, Activation screen (MAC, device key, website URL, status), sync on launch and Refresh button, managed playlists locked in the UI, hide Add-source screens, 7-day offline grace. Follow the split in section 2 of docs/recon.md: Java owns the ID, token, plugin calls, Activation screen and offline grace; Angular applies the playlists and hides the UI; the two talk through the existing TvShell bridge, with no new local HTTP route. In managed mode also hide the hosted-library, pairing, QR and Backup import features, and add a managed marker to the Playlist type. Make the server URL one build-time setting. Add tests for status handling: trial, active, expired, blocked, offline.
+Implement the app changes from the plan: MAC-style ID from Android ID, register on first launch, store token securely, Activation screen (MAC, device key, website URL, status), 7-day offline grace. Follow the split in section 2 of docs/recon.md: Java owns the ID, token, plugin calls, Activation screen and offline grace; the page and Java talk through the existing TvShell bridge, with no new local HTTP route. Hide the hosted-library, pairing and QR features. Make the server URL one build-time setting. Add tests for status handling: trial, active, expired, blocked, offline.
+
+Revision (two-way sync, plugin branch phase-2b): customers add, edit and delete M3U URL and Xtream playlists on the TV; remove types without a web address. Java sends every change (UUID client_id on create, client_changed_at corrected by the server time) and pulls the full list, deletions included, at launch, every 4 hours, on resume and on Refresh; offline changes are queued. Remove the read-only locks; blocked or expired devices keep their playlists, hidden. In trial, show the Activation screen at every launch with Continue; Settings always shows MAC, device key, status and days left; keep the device-key box after a reinstall.
 ```
 
-Acceptance: new emulator shows MAC and key; adding a playlist on the website shows it in the app after Refresh; blocked device falls back to the Activation screen.
+Acceptance: new emulator shows MAC and key; adding a playlist on the website shows it in the app after Refresh; a playlist added, edited or deleted on the TV shows on the website, also after being offline; blocked device falls back to the Activation screen and gets its playlists back when unblocked.
 
 **Phase 8 (later): LG webOS integration (app repo)**
 
 ```text
-Do the same app changes in apps/tv for LG webOS: ID from the LGUDID (luna deviceid/getIDs, with the permission it needs in appinfo.json), same registration, Activation screen, sync, managed mode and offline grace. Use the plugin API unchanged. Make the plugin URL and the web backend URL build-time settings. Rebrand the app ID and title and add the new origin to the backend's CLIENT_URL. Build the .ipk with pnpm nx run tv:package.
+Do the same app changes in apps/tv for LG webOS: ID from the LGUDID (luna deviceid/getIDs, with the permission it needs in appinfo.json), same registration, Activation screen, two-way sync and offline grace. Use the plugin API unchanged. Make the plugin URL and the web backend URL build-time settings. Rebrand the app ID and title and add the new origin to the backend's CLIENT_URL. Build the .ipk with pnpm nx run tv:package.
 ```
 
 Acceptance: the .ipk installs on one LG TV in Developer Mode; the ID is the same after a reinstall; a playlist added on the website shows after Refresh.
@@ -211,7 +224,7 @@ Acceptance: one account manages 3 devices; MAC + device key login still works; u
 - [ ] Playlists allowed per device (plan assumes 5)
 - [ ] Offline grace period (plan assumes 7 days)
 - [ ] Plans and prices for Phase 5 (for example 1 year and lifetime)
-- [ ] Confirm managed mode: customers cannot add playlists on the TV, only on the website
+- [x] Decided: customers add, edit and delete playlists on the TV and on the website; both sync (latest change wins)
 - [ ] GitHub account where the app fork and the plugin repo will live
 - [ ] Later (LG phase): Developer Mode for testing only, or an LG Content Store submission for customers
 - [ ] Later (LG phase): a VPS to host the IPTVnator web backend (Docker) that the LG app needs
